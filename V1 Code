@@ -1,0 +1,205 @@
+export default {
+  async fetch(request, env) {
+    // Only accept POST requests
+    if (request.method !== 'POST') {
+      return new Response('Method not allowed', { status: 405 });
+    }
+
+    // Verify the Close API key secret is configured
+    if (!env.CLOSE_API_KEY) {
+      console.error('CLOSE_API_KEY secret is not configured');
+      return new Response(JSON.stringify({
+        success: false,
+        error: 'Server configuration error'
+      }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    try {
+      // Parse the incoming Gravity Forms webhook data
+      const gravityData = await request.json();
+      
+      // Log the incoming data for debugging
+      console.log('=== INCOMING GRAVITY FORMS DATA ===');
+      console.log('Request method:', request.method);
+      console.log('Request headers:', JSON.stringify([...request.headers]));
+      console.log('Gravity Forms payload:', JSON.stringify(gravityData, null, 2));
+
+      // Transform Gravity Forms data to Close CRM format
+      const leadData = transformToCloseLead(gravityData);
+      
+      console.log('=== TRANSFORMED DATA FOR CLOSE ===');
+      console.log('Lead data:', JSON.stringify(leadData, null, 2));
+
+      // Send to Close CRM using the secret
+      const closeResponse = await createCloseLead(leadData, env.CLOSE_API_KEY);
+
+      if (closeResponse.ok) {
+        const responseData = await closeResponse.json();
+        return new Response(JSON.stringify({
+          success: true,
+          message: 'Lead created successfully',
+          close_lead_id: responseData.id
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      } else {
+        const errorData = await closeResponse.text();
+        const errorStatus = closeResponse.status;
+        
+        console.error('Close CRM Error Status:', errorStatus);
+        console.error('Close CRM Error Response:', errorData);
+        console.error('Request payload was:', JSON.stringify(leadData, null, 2));
+        
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'Failed to create lead in Close CRM',
+          status: errorStatus,
+          details: errorData,
+          payload: leadData
+        }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+
+    } catch (error) {
+      console.error('Worker Error:', error);
+      
+      return new Response(JSON.stringify({
+        success: false,
+        error: error.message
+      }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+  }
+};
+
+/**
+ * Transform Gravity Forms data to Close CRM lead format
+ */
+function transformToCloseLead(gravityData) {
+  // Extract fields - these keys match what you configured in Gravity Forms webhook
+  const firstName = gravityData.first_name || '';
+  const lastName = gravityData.last_name || '';
+  const email = gravityData.email || '';
+  const phone = gravityData.phone || '';
+  const company = gravityData.company || '';
+  const message = gravityData.message || '';
+  
+  // Extract additional fields for the note
+  const field14 = gravityData['14'] || gravityData.field_14 || '';
+  const field15 = gravityData['15'] || gravityData.field_15 || '';
+  const field20 = gravityData['20'] || gravityData.field_20 || '';
+  const field25 = gravityData['25'] || gravityData.field_25 || '';
+  const field9 = gravityData['9'] || gravityData.field_9 || '';
+  const field10 = gravityData['10'] || gravityData.field_10 || '';
+  const field11 = gravityData['11'] || gravityData.field_11 || '';
+  
+  // Full name for contact
+  const fullName = `${firstName} ${lastName}`.trim() || 'Unknown Contact';
+  
+  // Build the contact object
+  const contact = {
+    name: fullName,
+  };
+
+  // Add email if present
+  if (email) {
+    contact.emails = [{ type: 'office', email: email }];
+  }
+
+  // Add phone if present
+  if (phone) {
+    contact.phones = [{ type: 'office', phone: phone }];
+  }
+
+  // Build the lead object
+  // Use company name as lead name, or fall back to contact name
+  const lead = {
+    name: company || fullName || 'Website Lead',
+    contacts: [contact]
+  };
+
+  // Add message as description if present
+  if (message) {
+    lead.description = message;
+  }
+
+  // Build the note with specific fields and separators
+  const noteLines = [];
+  
+  if (message) {
+    noteLines.push(`Message: ${message}`);
+    noteLines.push('#########');
+  }
+  
+  if (field14) {
+    noteLines.push(`Field 14: ${field14}`);
+    noteLines.push('#########');
+  }
+  
+  if (field15) {
+    noteLines.push(`Field 15: ${field15}`);
+    noteLines.push('#########');
+  }
+  
+  if (field20) {
+    noteLines.push(`Field 20: ${field20}`);
+    noteLines.push('#########');
+  }
+  
+  if (field25) {
+    noteLines.push(`Field 25: ${field25}`);
+    noteLines.push('#########');
+  }
+  
+  if (field9) {
+    noteLines.push(`Field 9: ${field9}`);
+    noteLines.push('#########');
+  }
+  
+  if (field10) {
+    noteLines.push(`Field 10: ${field10}`);
+    noteLines.push('#########');
+  }
+  
+  if (field11) {
+    noteLines.push(`Field 11: ${field11}`);
+    noteLines.push('#########');
+  }
+  
+  // Add submission timestamp
+  noteLines.push(`Submitted: ${new Date().toISOString()}`);
+  
+  // Only add note if there's content
+  if (noteLines.length > 0) {
+    lead.note = noteLines.join('\n');
+  }
+
+  return lead;
+}
+
+/**
+ * Create a lead in Close CRM
+ */
+async function createCloseLead(leadData, apiKey) {
+  const url = 'https://api.close.com/api/v1/lead/';
+  
+  // Close CRM uses Basic Auth with API key as username and empty password
+  const authHeader = 'Basic ' + btoa(apiKey + ':');
+
+  return fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': authHeader
+    },
+    body: JSON.stringify(leadData)
+  });
+}
